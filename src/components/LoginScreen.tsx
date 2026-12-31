@@ -7,6 +7,8 @@ interface LoginScreenProps {
   onAuthenticated: (loginId: string) => void;
   companyName?: string;
   appName?: string;
+  statusError?: string;
+  onRetryStatus?: () => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
@@ -14,13 +16,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onAuthenticated,
   companyName = 'JP International',
   appName = 'FinFort',
+  statusError,
+  onRetryStatus,
 }) => {
+  const [setupMode, setSetupMode] = useState(needsSetup);
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  React.useEffect(() => {
+    setSetupMode(needsSetup);
+  }, [needsSetup]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,7 +44,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setError('Please enter your password.');
       return;
     }
-    if (needsSetup) {
+    if (setupMode) {
       if (password.length < 8) {
         setError('Password must be at least 8 characters.');
         return;
@@ -48,7 +57,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     setSubmitting(true);
     try {
-      const endpoint = needsSetup ? '/api/auth/setup' : '/api/auth/login';
+      const endpoint = setupMode ? '/api/auth/setup' : '/api/auth/login';
       const res = await apiFetch<{ ok: boolean; token: string; loginId: string }>(endpoint, {
         method: 'POST',
         body: JSON.stringify({ loginId: trimmedId, password }),
@@ -58,7 +67,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       setConfirmPassword('');
       onAuthenticated(res.loginId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
+      const msg = err instanceof Error ? err.message : 'Unable to sign in. Please try again.';
+      if (!setupMode && msg.toLowerCase().includes('not configured yet')) {
+        setSetupMode(true);
+        setConfirmPassword('');
+        setError('No admin login is saved yet. Confirm your password below to finish one-time setup.');
+      } else {
+        setError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -69,7 +85,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <div className="mb-6 flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-teal-700 text-white">
-            {needsSetup ? <ShieldCheck className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+            {setupMode ? <ShieldCheck className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
           </div>
           <div>
             <h1 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
@@ -83,14 +99,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         <div className="mb-5">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            {needsSetup ? 'Set up admin access' : 'Sign in to continue'}
+            {setupMode ? 'Set up admin access' : 'Sign in to continue'}
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            {needsSetup
+            {setupMode
               ? 'Create your admin Login ID and password once to lock access to all financial ledgers and reports. Setting FINFORT_LOGIN_ID and FINFORT_LOGIN_PASSWORD in server secrets will override this.'
               : 'Enter your authorized Login ID and password to access financial ledgers, P&L reports, and Google Sheets sync.'}
           </p>
         </div>
+
+        {statusError && (
+          <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+            <span>{statusError}</span>
+            {onRetryStatus && (
+              <button
+                type="button"
+                onClick={onRetryStatus}
+                className="shrink-0 font-semibold underline hover:no-underline"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -124,11 +155,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <input
                 id="finfort-password"
                 type={showPassword ? 'text' : 'password'}
-                autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                autoComplete={setupMode ? 'new-password' : 'current-password'}
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={needsSetup ? 'At least 8 characters' : 'Enter password'}
+                placeholder={setupMode ? 'At least 8 characters' : 'Enter password'}
                 className="w-full rounded-lg border border-slate-200 bg-white py-2.5 pl-3 pr-10 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
               <button
@@ -142,7 +173,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
           </div>
 
-          {needsSetup && (
+          {setupMode && (
             <div>
               <label
                 htmlFor="finfort-confirm-password"
@@ -178,10 +209,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             className="w-full rounded-lg bg-teal-700 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-teal-800 disabled:opacity-60"
           >
             {submitting
-              ? needsSetup
+              ? setupMode
                 ? 'Saving credentials...'
                 : 'Signing in...'
-              : needsSetup
+              : setupMode
                 ? 'Save Admin Login & Enter'
                 : 'Sign In'}
           </button>

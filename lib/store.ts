@@ -1072,12 +1072,38 @@ export async function saveCrmList(
 }
 
 export async function getStoredAuthCredential(): Promise<{ loginId: string; passwordHash: string } | null> {
+  if (cachedAuthCredential) {
+    return cachedAuthCredential;
+  }
   const cfg = getSheetsEnvConfig();
   if (cfg.configured) {
-    if (!loadedFromSheets) {
-      await getStore();
+    try {
+      const settingsRows = await getRows('Settings');
+      let authLoginId = '';
+      let authPasswordHash = '';
+      for (const r of settingsRows) {
+        const k = r[0];
+        const v = r[1];
+        if (k === AUTH_LOGIN_ID_KEY) {
+          try {
+            authLoginId = String(JSON.parse(v) || '');
+          } catch {
+            authLoginId = String(v || '');
+          }
+        } else if (k === AUTH_PASSWORD_HASH_KEY) {
+          try {
+            authPasswordHash = String(JSON.parse(v) || '');
+          } catch {
+            authPasswordHash = String(v || '');
+          }
+        }
+      }
+      cachedAuthCredential =
+        authLoginId && authPasswordHash ? { loginId: authLoginId, passwordHash: authPasswordHash } : null;
+      return cachedAuthCredential;
+    } catch {
+      return cachedAuthCredential;
     }
-    return cachedAuthCredential;
   }
   return cachedAuthCredential;
 }

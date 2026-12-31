@@ -68,6 +68,7 @@ export default function App() {
   const [authenticated, setAuthenticated] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [authUser, setAuthUser] = useState('');
+  const [authStatusError, setAuthStatusError] = useState('');
 
   const notify = useCallback((type: ToastMessage['type'], text: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -79,6 +80,7 @@ export default function App() {
 
   const checkAuthStatus = useCallback(async () => {
     setAuthChecking(true);
+    setAuthStatusError('');
     try {
       const status = await apiFetch<{
         configured: boolean;
@@ -89,8 +91,9 @@ export default function App() {
       setNeedsSetup(status.needsSetup);
       setAuthenticated(status.authenticated);
       setAuthUser(status.loginId || '');
-    } catch {
+    } catch (err) {
       setAuthenticated(false);
+      setAuthStatusError(err instanceof Error ? err.message : 'Could not check sign-in status.');
     } finally {
       setAuthChecking(false);
     }
@@ -310,6 +313,8 @@ export default function App() {
     return (
       <LoginScreen
         needsSetup={needsSetup}
+        statusError={authStatusError}
+        onRetryStatus={checkAuthStatus}
         companyName={settings.companyName}
         appName={settings.appName}
         onAuthenticated={(id) => {

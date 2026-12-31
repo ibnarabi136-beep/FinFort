@@ -1,0 +1,6 @@
+{
+  "name": "FinFort",
+  "description": "Financial ERP & CRM for JP International — Cashbook, Shop Ledger, P&L, Payables, Receivables, CRM, and Audit Log backed by Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

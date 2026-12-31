@@ -17,10 +17,11 @@ import {
   Menu,
   X,
   RefreshCw,
+  LogOut,
 } from 'lucide-react';
 import { DEFAULT_SETTINGS } from '../lib/constants.ts';
 import type { AppSettings, CurrencyCode } from '../lib/types.ts';
-import { apiFetch } from './lib/api.ts';
+import { apiFetch, onUnauthorized, setAuthToken } from './lib/api.ts';
 import { cn } from './lib/utils.ts';
 import { MotherDashboard } from './modules/MotherDashboard.tsx';
 import { StandardLedgerModule } from './modules/StandardLedgerModule.tsx';
@@ -31,6 +32,7 @@ import { SettingsModule } from './modules/SettingsModule.tsx';
 import { AuditLogModule } from './modules/AuditLogModule.tsx';
 import { CommandPalette } from './components/CommandPalette.tsx';
 import { ToastContainer, type ToastMessage } from './components/ToastContainer.tsx';
+import { LoginScreen } from './components/LoginScreen.tsx';
 
 type RouteKey =
   | 'dashboard'
@@ -62,6 +64,11 @@ export default function App() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
+  const [authUser, setAuthUser] = useState('');
+
   const notify = useCallback((type: ToastMessage['type'], text: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
@@ -70,8 +77,43 @@ export default function App() {
     }, 3600);
   }, []);
 
-  // Load initial settings
+  const checkAuthStatus = useCallback(async () => {
+    setAuthChecking(true);
+    try {
+      const status = await apiFetch<{
+        configured: boolean;
+        needsSetup: boolean;
+        authenticated: boolean;
+        loginId: string | null;
+      }>('/api/auth/status');
+      setNeedsSetup(status.needsSetup);
+      setAuthenticated(status.authenticated);
+      setAuthUser(status.loginId || '');
+    } catch {
+      setAuthenticated(false);
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  // Register global 401 handler so expired sessions return cleanly to LoginScreen
   useEffect(() => {
+    onUnauthorized(() => {
+      setAuthenticated(false);
+      setAuthUser('');
+      notify('info', 'Your session expired. Please sign in again.');
+    });
+    return () => onUnauthorized(null);
+  }, [notify]);
+
+  // Initial auth check
+  useEffect(() => {
+    checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  // Load initial settings once authenticated
+  useEffect(() => {
+    if (!authenticated) return;
     const loadSettings = async () => {
       try {
         const res = await apiFetch<{ settings: AppSettings }>('/api/settings');
@@ -82,7 +124,20 @@ export default function App() {
       }
     };
     loadSettings();
-  }, []);
+  }, [authenticated]);
+
+  const handleLogout = async () => {
+    try {
+      await apiFetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Clear local session regardless
+    }
+    setAuthToken(null);
+    setAuthenticated(false);
+    setAuthUser('');
+    setRoute('dashboard');
+    setSelectedAccountId(undefined);
+  };
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -243,6 +298,30 @@ export default function App() {
     </div>
   );
 
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-xs text-slate-500 dark:bg-slate-950 dark:text-slate-400">
+        Loading FinFort...
+      </div>
+    );
+  }
+
+  if (!authenticated) {
+    return (
+      <LoginScreen
+        needsSetup={needsSetup}
+        companyName={settings.companyName}
+        appName={settings.appName}
+        onAuthenticated={(id) => {
+          setNeedsSetup(false);
+          setAuthUser(id);
+          setAuthenticated(true);
+          notify('success', `Signed in as ${id}.`);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Desktop Sidebar */}
@@ -353,6 +432,18 @@ export default function App() {
               aria-label="Toggle color theme"
             >
               {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            {/* Sign Out */}
+            <button
+              type="button"
+              onClick={handleLogout}
+              title={authUser ? `Sign out (${authUser})` : 'Sign out'}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100 whitespace-nowrap shrink-0"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Sign Out</span>
             </button>
           </div>
         </header>

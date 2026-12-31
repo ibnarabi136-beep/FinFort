@@ -12,7 +12,7 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import { apiFetch, type SyncMeta } from '../lib/api.ts';
+import { apiDownload, apiFetch, type SyncMeta } from '../lib/api.ts';
 import type { AppSettings, SheetsHealthStatus } from '../../lib/types.ts';
 import { cn } from '../lib/utils.ts';
 
@@ -173,13 +173,23 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <a
-            href="/api/backup"
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                await apiDownload(
+                  '/api/backup',
+                  `finfort-backup-${new Date().toISOString().slice(0, 10)}.json`
+                );
+              } catch (err) {
+                onNotify('error', err instanceof Error ? err.message : 'Failed to download backup');
+              }
+            }}
             className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
             Download Backup
-          </a>
+          </button>
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 whitespace-nowrap shrink-0">
             <Upload className="h-3.5 w-3.5" />
             {restoring ? 'Restoring...' : 'Restore Backup'}

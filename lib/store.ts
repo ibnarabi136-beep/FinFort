@@ -114,8 +114,12 @@ function saveLocalSnapshot(snap: DatabaseSnapshot): void {
   fs.renameSync(tmp, LOCAL_STORE_PATH);
 }
 
+const AUTH_LOGIN_ID_KEY = '__auth_login_id';
+const AUTH_PASSWORD_HASH_KEY = '__auth_password_hash';
+
 let inMemoryCache: DatabaseSnapshot | null = null;
 let loadedFromSheets = false;
+let cachedAuthCredential: { loginId: string; passwordHash: string } | null = null;
 
 async function syncFromGoogleSheets(): Promise<DatabaseSnapshot> {
   const snap = createEmptySnapshot();
@@ -130,20 +134,40 @@ async function syncFromGoogleSheets(): Promise<DatabaseSnapshot> {
     }
   };
 
-  // Settings
+  // Settings (strip internal __auth_* rows so they never leak into API responses or backups)
   const settingsRows = await safeGet('Settings');
   if (settingsRows.length > 0) {
     const merged: Record<string, unknown> = { ...DEFAULT_SETTINGS };
+    let authLoginId = '';
+    let authPasswordHash = '';
     for (const r of settingsRows) {
       const k = r[0];
       const v = r[1];
       if (!k) continue;
+      if (k === AUTH_LOGIN_ID_KEY) {
+        try {
+          authLoginId = String(JSON.parse(v) || '');
+        } catch {
+          authLoginId = String(v || '');
+        }
+        continue;
+      }
+      if (k === AUTH_PASSWORD_HASH_KEY) {
+        try {
+          authPasswordHash = String(JSON.parse(v) || '');
+        } catch {
+          authPasswordHash = String(v || '');
+        }
+        continue;
+      }
       try {
         merged[k] = JSON.parse(v);
       } catch {
         merged[k] = v;
       }
     }
+    cachedAuthCredential =
+      authLoginId && authPasswordHash ? { loginId: authLoginId, passwordHash: authPasswordHash } : null;
     snap.settings = { ...DEFAULT_SETTINGS, ...(merged as Partial<AppSettings>) };
   }
 
@@ -1047,6 +1071,31 @@ export async function saveCrmList(
   );
 }
 
+export async function getStoredAuthCredential(): Promise<{ loginId: string; passwordHash: string } | null> {
+  const cfg = getSheetsEnvConfig();
+  if (cfg.configured) {
+    if (!loadedFromSheets) {
+      await getStore();
+    }
+    return cachedAuthCredential;
+  }
+  return cachedAuthCredential;
+}
+
+export async function saveStoredAuthCredential(
+  loginId: string,
+  passwordHash: string
+): Promise<{ syncedToSheets: boolean; warning?: string }> {
+  cachedAuthCredential = { loginId, passwordHash };
+  const snap = await getStore();
+  return persistLocalOrSheet(snap, async () => {
+    const entries = Object.entries(snap.settings).map(([k, v]) => [k, JSON.stringify(v)]);
+    entries.push([AUTH_LOGIN_ID_KEY, JSON.stringify(loginId)]);
+    entries.push([AUTH_PASSWORD_HASH_KEY, JSON.stringify(passwordHash)]);
+    await replaceTabRows('Settings', BASE_SHEET_TABS.Settings, entries);
+  });
+}
+
 export async function saveSettings(snap: DatabaseSnapshot, nextSettings: AppSettings) {
   const prev = snap.settings;
   const currencyChanged = prev.defaultCurrency !== nextSettings.defaultCurrency;
@@ -1055,6 +1104,10 @@ export async function saveSettings(snap: DatabaseSnapshot, nextSettings: AppSett
 
   return persistLocalOrSheet(snap, async () => {
     const entries = Object.entries(nextSettings).map(([k, v]) => [k, JSON.stringify(v)]);
+    if (cachedAuthCredential) {
+      entries.push([AUTH_LOGIN_ID_KEY, JSON.stringify(cachedAuthCredential.loginId)]);
+      entries.push([AUTH_PASSWORD_HASH_KEY, JSON.stringify(cachedAuthCredential.passwordHash)]);
+    }
     await replaceTabRows('Settings', BASE_SHEET_TABS.Settings, entries);
     if (currencyChanged) {
       await applyCurrencyFormatToAllTabs(snap, nextSettings.defaultCurrency);
@@ -1241,7 +1294,15 @@ export async function restoreFromBackup(
     await replaceTabRows(
       'Settings',
       BASE_SHEET_TABS.Settings,
-      Object.entries(snap.settings).map(([k, v]) => [k, JSON.stringify(v)])
+      [
+        ...Object.entries(snap.settings).map(([k, v]) => [k, JSON.stringify(v)]),
+        ...(cachedAuthCredential
+          ? [
+              [AUTH_LOGIN_ID_KEY, JSON.stringify(cachedAuthCredential.loginId)],
+              [AUTH_PASSWORD_HASH_KEY, JSON.stringify(cachedAuthCredential.passwordHash)],
+            ]
+          : []),
+      ]
     );
     await replaceTabRows(
       'Cashbook_Ledger',

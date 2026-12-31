@@ -20,7 +20,23 @@ import {
   saveSettings,
   enrichAccountIndex,
   makeId,
+  getStoredAuthCredential,
+  saveStoredAuthCredential,
 } from './store.ts';
+import {
+  clearFailedAttempts,
+  createSessionToken,
+  extractBearerToken,
+  getClientIp,
+  getEnvAuthConfig,
+  hashPassword,
+  isRateLimited,
+  recordFailedAttempt,
+  requireAuth,
+  revokeSessionToken,
+  verifyCredentials,
+  verifySessionToken,
+} from './auth.ts';
 import {
   recalculateFinanceLedger,
   recalculateSupplierLedger,
@@ -32,6 +48,7 @@ import type { AccountIndexEntry, PayableCategory, AppSettings } from './types.ts
 
 export const app = express();
 
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '5mb' }));
 
 // Security headers (iframe-friendly for AI Studio preview)
@@ -152,6 +169,119 @@ function getCategoryList(
   if (category === 'accounts') return snap.accountsIndex;
   return snap.receivablesIndex;
 }
+
+const loginSchema = z.object({
+  loginId: z.string().trim().min(1, 'Login ID is required').max(120),
+  password: z.string().min(1, 'Password is required').max(200),
+});
+
+const setupAuthSchema = z.object({
+  loginId: z.string().trim().min(1, 'Login ID is required').max(120),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(200),
+});
+
+// ---------------- AUTHENTICATION ----------------
+app.get('/api/auth/status', async (req: Request, res: Response) => {
+  try {
+    const envCfg = getEnvAuthConfig();
+    const stored = envCfg.configured ? null : await getStoredAuthCredential();
+    const configured = envCfg.configured || Boolean(stored);
+    const token = extractBearerToken(req);
+    const payload = verifySessionToken(token);
+    res.json({
+      configured,
+      needsSetup: !configured,
+      source: envCfg.configured ? 'env' : stored ? 'claimed' : 'none',
+      authenticated: Boolean(payload),
+      loginId: payload?.sub || null,
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/auth/setup', async (req: Request, res: Response) => {
+  try {
+    const envCfg = getEnvAuthConfig();
+    if (envCfg.configured) {
+      res.status(409).json({ error: 'Login credentials are already configured via environment variables.' });
+      return;
+    }
+    const existing = await getStoredAuthCredential();
+    if (existing) {
+      res.status(409).json({ error: 'Admin login has already been configured.' });
+      return;
+    }
+    const data = setupAuthSchema.parse(req.body);
+    const passwordHash = hashPassword(data.password);
+    const sync = await saveStoredAuthCredential(data.loginId, passwordHash);
+    const session = createSessionToken(data.loginId);
+    res.json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      loginId: data.loginId,
+      sync,
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/auth/login', async (req: Request, res: Response) => {
+  try {
+    const ip = getClientIp(req);
+    if (isRateLimited(ip)) {
+      res.status(429).json({ error: 'Too many failed login attempts. Please wait 15 minutes and try again.' });
+      return;
+    }
+    const data = loginSchema.parse(req.body);
+    const envCfg = getEnvAuthConfig();
+    const stored = envCfg.configured ? null : await getStoredAuthCredential();
+    if (!envCfg.configured && !stored) {
+      res.status(400).json({ error: 'Admin login is not configured yet. Complete first-run setup first.' });
+      return;
+    }
+    const result = verifyCredentials(data.loginId, data.password, stored);
+    if (!result.ok) {
+      recordFailedAttempt(ip);
+      res.status(401).json({ error: 'Invalid ID or password.' });
+      return;
+    }
+    clearFailedAttempts(ip);
+    const session = createSessionToken(result.normalizedId);
+    res.json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      loginId: result.normalizedId,
+    });
+  } catch (err) {
+    handleError(res, err);
+  }
+});
+
+app.post('/api/auth/logout', (req: Request, res: Response) => {
+  const token = extractBearerToken(req);
+  if (token) {
+    revokeSessionToken(token);
+  }
+  res.json({ ok: true });
+});
+
+// Protect every subsequent /api/* endpoint with server-side Bearer authentication
+app.use('/api', (req: Request, res: Response, next) => {
+  if (
+    req.path === '/auth/status' ||
+    req.path === '/auth/setup' ||
+    req.path === '/auth/login' ||
+    req.path === '/auth/logout'
+  ) {
+    next();
+    return;
+  }
+  requireAuth(req, res, next);
+});
 
 // Health & Repair
 app.get('/api/health', async (_req: Request, res: Response) => {

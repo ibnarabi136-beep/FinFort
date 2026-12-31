@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
@@ -46,7 +47,9 @@ import type {
   SupplierLedgerEntry,
 } from './types.ts';
 
-const LOCAL_STORE_PATH = path.resolve(process.cwd(), '.finfort-store.json');
+const LOCAL_STORE_PATH = process.env.VERCEL
+  ? path.join(os.tmpdir(), '.finfort-store.json')
+  : path.resolve(process.cwd(), '.finfort-store.json');
 
 function createEmptySnapshot(): DatabaseSnapshot {
   return {
@@ -355,10 +358,14 @@ async function persistLocalOrSheet(
   snap: DatabaseSnapshot,
   syncAction?: () => Promise<void>
 ): Promise<{ syncedToSheets: boolean; warning?: string }> {
-  saveLocalSnapshot(snap);
   inMemoryCache = snap;
   const cfg = getSheetsEnvConfig();
   if (!cfg.configured || !syncAction) {
+    try {
+      saveLocalSnapshot(snap);
+    } catch {
+      // Ignore disk write errors on read-only serverless environments
+    }
     return { syncedToSheets: false };
   }
   try {
